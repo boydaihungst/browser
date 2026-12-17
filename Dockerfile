@@ -18,7 +18,6 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY api.py /app/
-USER app
 EXPOSE 3000
 
 ENTRYPOINT ["/usr/bin/tini", "--"]
