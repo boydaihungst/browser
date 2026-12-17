@@ -21,44 +21,71 @@ TOKEN = os.environ.get("API_TOKEN", "")
 TIMEOUT = int(os.environ.get("API_TIMEOUT", "120"))
 SLOTS = threading.BoundedSemaphore(int(os.environ.get("API_CONCURRENCY", "1")))
 CHROME = os.environ.get("CHROME_PATH", "/usr/bin/chromium")
-DISPLAY = ":99"
 
 
 def worker() -> None:
-    """Read one request from stdin and write the result to result.json."""
-    from seleniumbase import sb_cdp
+    """Render one URL using SeleniumBase UC Mode."""
+    from seleniumbase import SB
 
     body = json.load(sys.stdin)
-    sb = sb_cdp.Chrome(
-        browser_executable_path=CHROME,
-        headed=True,  # on the Xvfb display that the server started
-        sandbox=False,  # Chromium's sandbox does not start in a default container
-        incognito=True,
-        proxy=os.environ.get("PROXY") or None,
-    )
+    status, text = 200, None
+
     try:
-        sb.goto(body["url"])
-        if delay := body.get("waitForTimeout"):
-            sb.sleep(min(delay, 60_000) / 1000)
-        if body.get("solve"):
-            sb.sleep(2)  # let the widget load
-            sb.solve_captcha()
-            sb.sleep(3)  # let the page react
-        status, text = 200, None
-        if wait := body.get("waitForSelector"):
-            try:
-                sb.wait_for_element_visible(
-                    wait["selector"], timeout=wait.get("timeout", 30_000) / 1000
-                )
-            except Exception:
-                status, text = 408, f"selector not found: {wait['selector']}"
-        if sb.get_current_url().startswith("chrome-error://"):
-            status, text = 502, "the browser could not load the page"
-        if status == 200:
-            text = sb.get_page_source(include_shadow_dom=False)
-        Path("result.json").write_text(json.dumps([status, text]))
+        with SB(
+            uc=True,
+            headless=False,
+            incognito=True,
+            binary_location=CHROME,
+            proxy=os.environ.get("PROXY") or None,
+            xvfb=True,  # Use the Xvfb started by main()
+            window_size="1920,1080",
+            locale="en",
+        ) as sb:
+            sb.goto(body["url"])
+
+            if delay := body.get("waitForTimeout"):
+                sb.sleep(min(float(delay), 60_000) / 1000)
+
+            if body.get("solve") is True:
+                sb.solve_captcha()
+
+            # Support both string and object formats.
+            wait = body.get("waitForSelector")
+            if wait:
+                if isinstance(wait, str):
+                    selector = wait
+                    timeout = 30_000
+                elif isinstance(wait, dict):
+                    selector = wait.get("selector")
+                    timeout = wait.get("timeout", 30_000)
+                else:
+                    raise ValueError("waitForSelector must be a string or object")
+
+                if not selector:
+                    raise ValueError("waitForSelector selector is required")
+
+                try:
+                    sb.wait_for_element_visible(
+                        selector,
+                        timeout=float(timeout) / 1000,
+                    )
+                except Exception:
+                    status = 408
+                    text = f"selector not found: {selector}"
+
+            if sb.get_current_url().startswith("chrome-error://"):
+                status = 502
+                text = "the browser could not load the page"
+
+            if status == 200:
+                text = sb.driver.page_source
+
+    except Exception as exc:
+        status = 502
+        text = f"browser worker error: {type(exc).__name__}: {exc}"
+
     finally:
-        sb.quit()
+        Path("result.json").write_text(json.dumps([status, text]))
 
 
 def render(body: dict) -> tuple[int, str]:
@@ -132,18 +159,6 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
-    # A restarted container keeps /tmp, and a stale lock would stop Xvfb.
-    Path(f"/tmp/.X{DISPLAY[1:]}-lock").unlink(missing_ok=True)
-    xvfb = subprocess.Popen(
-        ["Xvfb", DISPLAY, "-screen", "0", "1920x1080x24", "-nolisten", "tcp"]
-    )
-    os.environ["DISPLAY"] = DISPLAY
-
-    def stop_with_xvfb() -> None:
-        xvfb.wait()  # without a display nothing works: exit and get restarted
-        os._exit(1)
-
-    threading.Thread(target=stop_with_xvfb, daemon=True).start()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
 

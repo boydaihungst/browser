@@ -17,5 +17,5 @@ COPY api.py /app/
 USER app
 EXPOSE 3000
 
-ENTRYPOINT ["/usr/bin/tini", "--"]
+ENTRYPOINT ["/usr/bin/tini", "-s", "--"]
 CMD ["/opt/venv/bin/python", "/app/api.py"]
