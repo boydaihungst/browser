@@ -37,7 +37,7 @@ def worker() -> None:
             incognito=True,
             binary_location=CHROME,
             proxy=os.environ.get("PROXY") or None,
-            xvfb=True,  # Use the Xvfb started by main()
+            xvfb=True,
             window_size="1920,1080",
             locale="en",
         ) as sb:
