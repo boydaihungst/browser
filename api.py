@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -29,7 +30,7 @@ def worker() -> None:
     from seleniumbase import SB
 
     body = json.load(sys.stdin)
-    status, text = 200, None
+    status, text = 502, "browser worker exited early, see the container logs"
 
     try:
         with SB(
@@ -42,7 +43,7 @@ def worker() -> None:
             window_size="1920,1080",
             locale="en",
         ) as sb:
-            sb.goto(body["url"])
+            sb.goto(body["url"])  # in UC Mode this activates CDP Mode
 
             if delay := body.get("waitForTimeout"):
                 sb.sleep(min(float(delay), 60_000) / 1000)
@@ -75,13 +76,13 @@ def worker() -> None:
                     text = f"selector not found: {selector}"
 
             if sb.get_current_url().startswith("chrome-error://"):
-                status = 502
-                text = "the browser could not load the page"
-
-            if status == 200:
-                text = sb.driver.page_source
+                status, text = 502, "the browser could not load the page"
+            elif status != 408:
+                # Not sb.driver.page_source: WebDriver is disconnected here.
+                status, text = 200, sb.get_page_source()
 
     except Exception as exc:
+        traceback.print_exc()  # also show it in the container logs
         status = 502
         text = f"browser worker error: {type(exc).__name__}: {exc}"
 
