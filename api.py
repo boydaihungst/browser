@@ -21,6 +21,7 @@ TOKEN = os.environ.get("API_TOKEN", "")
 TIMEOUT = int(os.environ.get("API_TIMEOUT", "120"))
 SLOTS = threading.BoundedSemaphore(int(os.environ.get("API_CONCURRENCY", "1")))
 CHROME = os.environ.get("CHROME_PATH", "/usr/bin/chromium")
+DISPLAY = ":99"
 
 
 def worker() -> None:
@@ -159,6 +160,18 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
+    # A restarted container keeps /tmp, and a stale lock would stop Xvfb.
+    Path(f"/tmp/.X{DISPLAY[1:]}-lock").unlink(missing_ok=True)
+    xvfb = subprocess.Popen(
+        ["Xvfb", DISPLAY, "-screen", "0", "1920x1080x24", "-nolisten", "tcp"]
+    )
+    os.environ["DISPLAY"] = DISPLAY
+
+    def stop_with_xvfb() -> None:
+        xvfb.wait()  # without a display nothing works: exit and get restarted
+        os._exit(1)
+
+    threading.Thread(target=stop_with_xvfb, daemon=True).start()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
 
